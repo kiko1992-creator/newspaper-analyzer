@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+logs/
+*.log
+data/raw/
+data/clean/
+data/exports/
+.env
+nltk_data/

@@ -1,11 +1,13 @@
 # analyzer.py
-# Stage 5: Word frequency analysis on historical corpus
+# Stage 6: Word frequency + Sentiment analysis
 
 import json
 import logging
 import re
 from pathlib import Path
 from collections import Counter
+import nltk
+from nltk.sentiment import SentimentIntensityAnalyzer
 
 logger     = logging.getLogger("newspaper.analyzer")
 CLEAN_DIR  = Path("data") / "clean"
@@ -33,7 +35,7 @@ STOPWORDS = {
 
 
 def load_clean_files():
-    """Load all cleaned JSON files. Returns list of record dicts."""
+    """Load all cleaned JSON files."""
     files = sorted(CLEAN_DIR.glob("*.json"))
     if not files:
         logger.error(f"No files found in {CLEAN_DIR}")
@@ -47,55 +49,42 @@ def load_clean_files():
 
 
 def tokenize(text):
-    """Extract lowercase alphabetic words from text."""
+    """Extract lowercase alphabetic words."""
     return re.findall(r"\b[a-zA-Z]{3,}\b", text.lower())
 
 
 def word_frequency(text, remove_stopwords=True, top_n=50):
-    """
-    Count word frequencies in a text.
-    Returns list of (word, count) tuples sorted by frequency.
-    """
+    """Count word frequencies. Returns list of (word, count) tuples."""
     words = tokenize(text)
     if remove_stopwords:
         words = [w for w in words if w not in STOPWORDS]
-    counter = Counter(words)
-    return counter.most_common(top_n)
+    return Counter(words).most_common(top_n)
 
 
 def corpus_frequency(records, remove_stopwords=True, top_n=100):
-    """
-    Count word frequencies across the entire corpus.
-    Returns list of (word, count) tuples.
-    """
+    """Count word frequencies across entire corpus."""
     all_words = []
     for rec in records:
         words = tokenize(rec["text"])
         if remove_stopwords:
             words = [w for w in words if w not in STOPWORDS]
         all_words.extend(words)
-    counter = Counter(all_words)
-    return counter.most_common(top_n)
+    return Counter(all_words).most_common(top_n)
 
 
 def frequency_by_year(records, keyword):
-    """
-    Count how often a keyword appears per year.
-    Returns dict: {year: count}
-    """
+    """Count keyword appearances per year. Returns {year: count}."""
     year_counts = {}
     for rec in records:
         year  = rec.get("year", 0)
         words = tokenize(rec["text"])
         count = words.count(keyword.lower())
-        if year not in year_counts:
-            year_counts[year] = 0
-        year_counts[year] += count
+        year_counts[year] = year_counts.get(year, 0) + count
     return dict(sorted(year_counts.items()))
 
 
 def print_frequency_table(freq_list, title="Word Frequencies", top_n=20):
-    """Print a formatted frequency table."""
+    """Print formatted frequency table."""
     print(f"\n{'='*55}")
     print(f"  {title}")
     print(f"{'='*55}")
@@ -108,6 +97,77 @@ def print_frequency_table(freq_list, title="Word Frequencies", top_n=20):
     print(f"{'='*55}")
 
 
+def analyze_sentiment(records):
+    """
+    Run VADER sentiment analysis on each text.
+    Splits into 500-word chunks for stable scoring.
+    Returns list of sentiment result dicts.
+    """
+    sia     = SentimentIntensityAnalyzer()
+    results = []
+
+    for rec in records:
+        text  = rec["text"]
+        title = rec["title"]
+        year  = rec["year"]
+
+        words  = text.split()
+        chunks = [
+            " ".join(words[i:i+500])
+            for i in range(0, len(words), 500)
+        ]
+
+        if not chunks:
+            continue
+
+        chunk_scores = [sia.polarity_scores(chunk) for chunk in chunks]
+
+        avg_compound = sum(s["compound"] for s in chunk_scores) / len(chunk_scores)
+        avg_pos      = sum(s["pos"]      for s in chunk_scores) / len(chunk_scores)
+        avg_neg      = sum(s["neg"]      for s in chunk_scores) / len(chunk_scores)
+        avg_neu      = sum(s["neu"]      for s in chunk_scores) / len(chunk_scores)
+
+        result = {
+            "title"   : title,
+            "year"    : year,
+            "compound": round(avg_compound, 4),
+            "positive": round(avg_pos, 4),
+            "negative": round(avg_neg, 4),
+            "neutral" : round(avg_neu, 4),
+            "chunks"  : len(chunks),
+        }
+        results.append(result)
+        logger.info(
+            f"  {year} — {title[:40]:<40} compound={avg_compound:+.3f}"
+        )
+
+    return sorted(results, key=lambda r: r["year"])
+
+
+def print_sentiment_table(results):
+    """Print formatted sentiment table."""
+    print(f"\n{'='*70}")
+    print("  Sentiment Analysis — WWI Era Corpus")
+    print(f"{'='*70}")
+    print(f"  {'Year':<6} {'Compound':>9} {'Pos':>7} {'Neg':>7}  Title")
+    print(f"  {'-'*65}")
+
+    for r in results:
+        print(
+            f"  {r['year']:<6} {r['compound']:>+9.4f} "
+            f"{r['positive']:>7.4f} {r['negative']:>7.4f}  "
+            f"{r['title'][:38]}"
+        )
+
+    print(f"{'='*70}")
+
+    if results:
+        most_pos = max(results, key=lambda r: r["compound"])
+        most_neg = min(results, key=lambda r: r["compound"])
+        print(f"\n  Most positive: {most_pos['year']} — {most_pos['title']}")
+        print(f"  Most negative: {most_neg['year']} — {most_neg['title']}")
+
+
 if __name__ == "__main__":
     logging.basicConfig(
         level  = logging.INFO,
@@ -117,18 +177,20 @@ if __name__ == "__main__":
 
     records = load_clean_files()
     if not records:
-        raise SystemExit("No data found. Run cleaner.py first.")
+        raise SystemExit("No data. Run cleaner.py first.")
 
     # ── Analysis 1: Corpus-wide top words ─────────────────────────────────
     corpus_freq = corpus_frequency(records, top_n=25)
-    print_frequency_table(corpus_freq, "Top 25 Words — Entire Corpus", top_n=25)
+    print_frequency_table(
+        corpus_freq, "Top 25 Words — Entire Corpus", top_n=25
+    )
 
     # ── Analysis 2: Top words per text ────────────────────────────────────
     print(f"\n{'='*55}")
     print("  Top 8 Words Per Text")
     print(f"{'='*55}")
     for rec in sorted(records, key=lambda r: r["year"]):
-        freq     = word_frequency(rec["text"], top_n=8)
+        freq      = word_frequency(rec["text"], top_n=8)
         top_words = ", ".join(f"{w}({c})" for w, c in freq)
         print(f"\n  {rec['year']} — {rec['title'][:45]}")
         print(f"    {top_words}")
@@ -137,8 +199,7 @@ if __name__ == "__main__":
     print(f"\n{'='*55}")
     print("  Keyword Frequency By Year")
     print(f"{'='*55}")
-    keywords = ["war", "germany", "peace", "army", "government", "enemy"]
-    for kw in keywords:
+    for kw in ["war", "germany", "peace", "army", "government", "enemy"]:
         by_year = frequency_by_year(records, kw)
         total   = sum(by_year.values())
         years   = "  ".join(
@@ -147,13 +208,13 @@ if __name__ == "__main__":
         print(f"\n  '{kw}' — total {total:,}")
         print(f"    {years}")
 
-    # ── Analysis 4: Vocabulary comparison ────────────────────────────────
+    # ── Analysis 4: Vocabulary comparison ─────────────────────────────────
     print(f"\n{'='*55}")
-    print("  Vocabulary Comparison: Earliest vs Latest Text")
+    print("  Vocabulary Comparison: Earliest vs Latest")
     print(f"{'='*55}")
     sorted_recs = sorted(records, key=lambda r: r["year"])
-    r1 = sorted_recs[0]
-    r2 = sorted_recs[-1]
+    r1     = sorted_recs[0]
+    r2     = sorted_recs[-1]
     words1 = set(w for w, _ in word_frequency(r1["text"], top_n=200))
     words2 = set(w for w, _ in word_frequency(r2["text"], top_n=200))
     only1  = sorted(words1 - words2)[:10]
@@ -165,5 +226,11 @@ if __name__ == "__main__":
     print(f"  Unique to earliest : {only1}")
     print(f"  Unique to latest   : {only2}")
 
+    # ── Analysis 5: Sentiment analysis ────────────────────────────────────
+    print(f"\n{'='*55}")
+    print("  Running Sentiment Analysis...")
+    print(f"{'='*55}")
+    sentiment_results = analyze_sentiment(records)
+    print_sentiment_table(sentiment_results)
+
     print("\nAnalysis complete.")
-    

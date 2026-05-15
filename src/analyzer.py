@@ -8,6 +8,8 @@ from pathlib import Path
 from collections import Counter
 import nltk
 from nltk.sentiment import SentimentIntensityAnalyzer
+from sklearn.feature_extraction.text import CountVectorizer
+from sklearn.decomposition import LatentDirichletAllocation
 
 logger     = logging.getLogger("newspaper.analyzer")
 CLEAN_DIR  = Path("data") / "clean"
@@ -167,6 +169,90 @@ def print_sentiment_table(results):
         print(f"\n  Most positive: {most_pos['year']} — {most_pos['title']}")
         print(f"  Most negative: {most_neg['year']} — {most_neg['title']}")
 
+def topic_modeling(records, n_topics=5, n_top_words=10):
+    """
+    Run LDA topic modeling on the corpus.
+
+    Parameters:
+        records    : list of clean text records
+        n_topics   : number of topics to discover
+        n_top_words: words per topic to display
+
+    Returns:
+        list of topic dicts with top words and weights
+    """
+    # Filter records with enough text
+    valid = [r for r in records if r["word_count"] > 100]
+    if len(valid) < 2:
+        logger.warning("Not enough texts for topic modeling")
+        return []
+
+    logger.info(f"Running LDA on {len(valid)} texts — {n_topics} topics")
+
+    # Build document-term matrix
+    # max_features limits vocabulary size for speed
+    # min_df=1 means word must appear in at least 1 document
+    vectorizer = CountVectorizer(
+        max_features = 2000,
+        min_df       = 1,
+        max_df       = 0.95,
+        stop_words   = list(STOPWORDS),
+        token_pattern= r"\b[a-zA-Z]{3,}\b",
+    )
+
+    texts = [r["text"] for r in valid]
+    dtm   = vectorizer.fit_transform(texts)
+
+    logger.info(f"Document-term matrix: {dtm.shape}")
+
+    # Run LDA
+    lda = LatentDirichletAllocation(
+        n_components     = n_topics,
+        random_state     = 42,
+        max_iter         = 20,
+        learning_method  = "batch",
+    )
+    lda.fit(dtm)
+
+    # Extract top words per topic
+    vocab  = vectorizer.get_feature_names_out()
+    topics = []
+
+    for topic_idx, topic_weights in enumerate(lda.components_):
+        top_indices = topic_weights.argsort()[-n_top_words:][::-1]
+        top_words   = [vocab[i] for i in top_indices]
+        top_weights = [round(topic_weights[i], 2) for i in top_indices]
+
+        topics.append({
+            "topic_id"  : topic_idx + 1,
+            "top_words" : top_words,
+            "top_weights": top_weights,
+        })
+
+    # Get dominant topic per document
+    doc_topics = lda.transform(dtm)
+    for i, rec in enumerate(valid):
+        dominant = doc_topics[i].argmax() + 1
+        logger.info(
+            f"  {rec['year']} {rec['title'][:40]:<40} "
+            f"→ Topic {dominant}"
+        )
+
+    return topics, doc_topics, valid
+
+
+def print_topics(topics):
+    """Print topic modeling results."""
+    print(f"\n{'='*60}")
+    print("  LDA Topic Modeling — Discovered Themes")
+    print(f"{'='*60}")
+
+    for t in topics:
+        words = ", ".join(t["top_words"])
+        print(f"\n  Topic {t['topic_id']}:")
+        print(f"    {words}")
+
+    print(f"{'='*60}")
 
 if __name__ == "__main__":
     logging.basicConfig(
@@ -232,5 +318,25 @@ if __name__ == "__main__":
     print(f"{'='*55}")
     sentiment_results = analyze_sentiment(records)
     print_sentiment_table(sentiment_results)
+
+    # ── Analysis 6: Topic modeling ────────────────────────────────────────
+    print(f"\n{'='*55}")
+    print("  Running Topic Modeling (LDA)...")
+    print(f"{'='*55}")
+    topic_result = topic_modeling(records, n_topics=5, n_top_words=10)
+    if topic_result:
+        topics, doc_topics, valid_recs = topic_result
+        print_topics(topics)
+
+        print(f"\n{'='*55}")
+        print("  Dominant Topic Per Text")
+        print(f"{'='*55}")
+        for i, rec in enumerate(valid_recs):
+            dominant    = doc_topics[i].argmax() + 1
+            confidence  = round(doc_topics[i].max(), 3)
+            print(
+                f"  {rec['year']} — {rec['title'][:40]:<42} "
+                f"Topic {dominant} ({confidence:.3f})"
+            )
 
     print("\nAnalysis complete.")

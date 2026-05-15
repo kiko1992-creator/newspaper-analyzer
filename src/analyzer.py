@@ -11,6 +11,9 @@ import nltk
 from nltk.sentiment import SentimentIntensityAnalyzer
 from sklearn.feature_extraction.text import CountVectorizer
 from sklearn.decomposition import LatentDirichletAllocation
+import nltk
+from nltk import ne_chunk, pos_tag, word_tokenize
+from nltk.tree import Tree
 
 logger     = logging.getLogger("newspaper.analyzer")
 CLEAN_DIR  = Path("data") / "clean"
@@ -266,6 +269,8 @@ def export_results(records, sentiment_results, topic_result):
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     import csv
 
+    
+
     # ── File 1: Corpus summary ─────────────────────────────────────────────
     summary_path = EXPORT_DIR / "corpus_summary.csv"
     sentiment_by_title = {r["title"]: r for r in sentiment_results}
@@ -333,6 +338,139 @@ def export_results(records, sentiment_results, topic_result):
         logger.info(f"Saved: {topic_path}")
 
     logger.info(f"All exports saved to {EXPORT_DIR}/")
+
+def extract_entities(text, max_chars=50000):
+    """
+    Extract named entities from text using NLTK.
+
+    Uses a sample of the text (max_chars) for speed.
+    Returns dict with entity types as keys and
+    Counter of entity strings as values.
+
+    Entity types: PERSON, GPE (countries/cities), ORGANIZATION
+    """
+    # Sample text for speed — full 280k word Keynes text is slow
+    sample = text[:max_chars]
+
+    # Tokenize into sentences then words
+    sentences = nltk.sent_tokenize(sample)
+
+    entities = {
+        "PERSON"      : Counter(),
+        "GPE"         : Counter(),   # Geo-political entity
+        "ORGANIZATION": Counter(),
+    }
+
+    for sent in sentences:
+        try:
+            tokens  = word_tokenize(sent)
+            tagged  = pos_tag(tokens)
+            chunked = ne_chunk(tagged, binary=False)
+
+            for subtree in chunked:
+                if isinstance(subtree, Tree):
+                    entity_type = subtree.label()
+                    entity_name = " ".join(
+                        word for word, tag in subtree.leaves()
+                    )
+                    if entity_type in entities:
+                        entities[entity_type][entity_name] += 1
+        except Exception:
+            continue
+
+    return entities
+
+
+def run_ner(records, top_n=10):
+    """
+    Run NER on all texts and print top entities per type.
+    Returns list of result dicts.
+    """
+    results = []
+
+    for rec in sorted(records, key=lambda r: r["year"]):
+        title = rec["title"]
+        year  = rec["year"]
+
+        logger.info(f"NER: {year} — {title[:45]}")
+        entities = extract_entities(rec["text"])
+
+        result = {
+            "year"        : year,
+            "title"       : title,
+            "persons"     : entities["PERSON"].most_common(top_n),
+            "places"      : entities["GPE"].most_common(top_n),
+            "organizations": entities["ORGANIZATION"].most_common(top_n),
+        }
+        results.append(result)
+
+    return results
+
+
+def print_ner_results(ner_results, top_n=5):
+    """Print NER results in a readable format."""
+    print(f"\n{'='*60}")
+    print("  Named Entity Recognition — WWI Era Corpus")
+    print(f"{'='*60}")
+
+    for r in ner_results:
+        print(f"\n  {r['year']} — {r['title'][:50]}")
+        print(f"  {'-'*55}")
+
+        if r["persons"]:
+            persons = ", ".join(
+                f"{n}({c})" for n, c in r["persons"][:top_n]
+            )
+            print(f"  People  : {persons}")
+
+        if r["places"]:
+            places = ", ".join(
+                f"{n}({c})" for n, c in r["places"][:top_n]
+            )
+            print(f"  Places  : {places}")
+
+        if r["organizations"]:
+            orgs = ", ".join(
+                f"{n}({c})" for n, c in r["organizations"][:top_n]
+            )
+            print(f"  Orgs    : {orgs}")
+
+    print(f"{'='*60}")
+
+
+def export_ner_csv(ner_results):
+    """Export NER results to data/exports/entities.csv."""
+    import csv
+    EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    path = EXPORT_DIR / "entities.csv"
+
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=[
+            "year", "title", "entity_type", "entity_name", "count"
+        ])
+        writer.writeheader()
+        for r in ner_results:
+            for name, count in r["persons"]:
+                writer.writerow({
+                    "year": r["year"], "title": r["title"],
+                    "entity_type": "PERSON",
+                    "entity_name": name, "count": count
+                })
+            for name, count in r["places"]:
+                writer.writerow({
+                    "year": r["year"], "title": r["title"],
+                    "entity_type": "GPE",
+                    "entity_name": name, "count": count
+                })
+            for name, count in r["organizations"]:
+                writer.writerow({
+                    "year": r["year"], "title": r["title"],
+                    "entity_type": "ORGANIZATION",
+                    "entity_name": name, "count": count
+                })
+
+    logger.info(f"NER export saved: {path}")
+    return path
 
 if __name__ == "__main__":
     logging.basicConfig(
@@ -418,6 +556,16 @@ if __name__ == "__main__":
                 f"  {rec['year']} — {rec['title'][:40]:<42} "
                 f"Topic {dominant} ({confidence:.3f})"
             )
+  
+  # ── Analysis 7: Named Entity Recognition ──────────────────────────────
+    print(f"\n{'='*55}")
+    print("  Running Named Entity Recognition...")
+    print("  (This takes 1-2 minutes — processing text chunks)")
+    print(f"{'='*55}")
+    ner_results = run_ner(records, top_n=10)
+    print_ner_results(ner_results, top_n=5)
+    export_ner_csv(ner_results)
+    
   # ── Export results ─────────────────────────────────────────────────────
     print(f"\n{'='*55}")
     print("  Exporting Results...")

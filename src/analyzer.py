@@ -1,6 +1,7 @@
 # analyzer.py
 # Stage 6: Word frequency + Sentiment analysis
 
+import csv
 import json
 import logging
 import re
@@ -254,6 +255,85 @@ def print_topics(topics):
 
     print(f"{'='*60}")
 
+def export_results(records, sentiment_results, topic_result):
+    """
+    Export all analysis results to data/exports/ as CSV files.
+    Creates three files:
+      - corpus_summary.csv    : one row per text with metadata + sentiment
+      - keyword_timeline.csv  : keyword frequency per year
+      - topic_assignments.csv : dominant topic per text
+    """
+    EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    import csv
+
+    # ── File 1: Corpus summary ─────────────────────────────────────────────
+    summary_path = EXPORT_DIR / "corpus_summary.csv"
+    sentiment_by_title = {r["title"]: r for r in sentiment_results}
+
+    with open(summary_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=[
+            "year", "title", "category", "word_count",
+            "compound", "positive", "negative", "neutral"
+        ])
+        writer.writeheader()
+        for rec in sorted(records, key=lambda r: r["year"]):
+            sent = sentiment_by_title.get(rec["title"], {})
+            writer.writerow({
+                "year"      : rec["year"],
+                "title"     : rec["title"],
+                "category"  : rec.get("category", ""),
+                "word_count": rec["word_count"],
+                "compound"  : sent.get("compound", ""),
+                "positive"  : sent.get("positive", ""),
+                "negative"  : sent.get("negative", ""),
+                "neutral"   : sent.get("neutral", ""),
+            })
+    logger.info(f"Saved: {summary_path}")
+
+    # ── File 2: Keyword timeline ───────────────────────────────────────────
+    keywords     = ["war", "germany", "peace", "army", "government", "enemy"]
+    timeline_path = EXPORT_DIR / "keyword_timeline.csv"
+
+    with open(timeline_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["year"] + keywords)
+        writer.writeheader()
+        all_years = sorted(set(r["year"] for r in records))
+        kw_by_year = {
+            kw: frequency_by_year(records, kw) for kw in keywords
+        }
+        for year in all_years:
+            row = {"year": year}
+            for kw in keywords:
+                row[kw] = kw_by_year[kw].get(year, 0)
+            writer.writerow(row)
+    logger.info(f"Saved: {timeline_path}")
+
+    # ── File 3: Topic assignments ──────────────────────────────────────────
+    if topic_result:
+        topics, doc_topics, valid_recs = topic_result
+        topic_path = EXPORT_DIR / "topic_assignments.csv"
+
+        with open(topic_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=[
+                "year", "title", "dominant_topic",
+                "confidence", "topic_words"
+            ])
+            writer.writeheader()
+            for i, rec in enumerate(valid_recs):
+                dominant   = int(doc_topics[i].argmax()) + 1
+                confidence = round(float(doc_topics[i].max()), 4)
+                top_words  = ", ".join(topics[dominant-1]["top_words"][:5])
+                writer.writerow({
+                    "year"          : rec["year"],
+                    "title"         : rec["title"],
+                    "dominant_topic": dominant,
+                    "confidence"    : confidence,
+                    "topic_words"   : top_words,
+                })
+        logger.info(f"Saved: {topic_path}")
+
+    logger.info(f"All exports saved to {EXPORT_DIR}/")
+
 if __name__ == "__main__":
     logging.basicConfig(
         level  = logging.INFO,
@@ -338,5 +418,10 @@ if __name__ == "__main__":
                 f"  {rec['year']} — {rec['title'][:40]:<42} "
                 f"Topic {dominant} ({confidence:.3f})"
             )
+  # ── Export results ─────────────────────────────────────────────────────
+    print(f"\n{'='*55}")
+    print("  Exporting Results...")
+    print(f"{'='*55}")
+    export_results(records, sentiment_results, topic_result)
 
     print("\nAnalysis complete.")
